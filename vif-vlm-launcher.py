@@ -39,9 +39,9 @@ AUTO-DETECTED at startup (legacy path only; the spec carries it resolved):
                                older GPUs such as A10G/A100. Set
                                VLM_KV_CACHE_DTYPE to override.
 
-TUNABLE (defaults fit Qwen3-VL-4B-Instruct-FP8 on a DEDICATED 24 GB-class
-GPU). All of these are read from the engine's environment, except VLM_GPU_IDS
-which is deployment placement and lives in .env:
+TUNABLE (defaults fit Qwen3.5-4B on a DEDICATED 24 GB-class GPU). All of
+these are read from the engine's environment, except VLM_GPU_IDS which is
+deployment placement and lives in .env:
   VLM_GPU_IDS                  (.env) Pin the engine to specific GPU(s), e.g.
                                "1" or "2,3". Indices match `nvidia-smi` order.
                                Unset = first visible GPU (GPU 0), which WSE and
@@ -396,7 +396,7 @@ from types import FrameType
 from typing import IO, Any, Callable, TextIO
 
 # Bump on every edit to this file.
-LAUNCHER_REVISION: str = "2026-11-20.1"
+LAUNCHER_REVISION: str = "2026-11-23.1"
 
 EXIT_HEALTH_TIMEOUT: int = 75
 EXIT_CONFIG: int = 78
@@ -1746,7 +1746,7 @@ def plan_from_spec(document: dict[str, Any], environ: dict[str, str]) -> LaunchP
 
 
 def plan_from_env(environ: dict[str, str]) -> LaunchPlan:
-    model: str = env_value(environ, "VLM_MODEL", "Qwen/Qwen3-VL-4B-Instruct-FP8")
+    model: str = env_value(environ, "VLM_MODEL", "Qwen/Qwen3.5-4B")
     max_model_len: str = env_value(environ, "VLM_MAX_MODEL_LEN", "16384")
     gpu_memory_utilization: str = env_value(
         environ, "VLM_GPU_MEMORY_UTILIZATION", "0.90"

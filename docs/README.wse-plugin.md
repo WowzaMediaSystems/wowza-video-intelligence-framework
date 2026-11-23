@@ -262,7 +262,7 @@ From this release the global `vlm_analysis` block defaults to the Video Intellig
 On the first load after the Video Intelligence Service has reported managed engines (the Engine asks it when a VLM stream starts, and the Manager reads it on the stream pages), VIC migrates the configs in `conf.modules/vif/` once. A service that predates the managed engines refuses an empty model, so until one reports them the configs stay as they are:
 
 - **Configs on the old sidecar move.** Every VLM block whose `endpoint_url` is exactly the old bundled sidecar (`http://vlm.docker:8000/v1` or `http://vlm:8000/v1`) moves to the managed endpoint, `http://video-intelligence-service.docker:5001/v1`, with `"model_name": ""`, whatever model it named. The old sidecar served a single model, so following the active one is the equivalent. This covers the global block and every per-stream config. Only `vlm_analysis` blocks move: a `vlm_verification` block, a chain stage's `vlm_analysis` and a Verify review's model keep the sidecar address, which the service serves as its managed endpoint.
-- **The shipped global follows too.** A global block with no endpoint that still names the shipped `Qwen/Qwen3-VL-4B-Instruct-FP8` also moves to `"model_name": ""`.
+- **The shipped global follows too.** A global block with no endpoint that still names the previously shipped `Qwen/Qwen3-VL-4B-Instruct-FP8` also moves to `"model_name": ""`.
 - **Everything else stays as it is.** That includes any other endpoint, and a stream config that names no endpoint and inherits the global.
 
 Each migrated file gets one INFO line in the log, and a file that was pinned to a model other than the shipped one gets a WARN line too: it follows the active model now, and naming the model again pins it back.

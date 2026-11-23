@@ -39,7 +39,7 @@ docker compose --profile default --profile vlm up -d
 Each engine downloads its model's weights into `./vis/vlm-models` the first time it loads, and reuses them on every later boot. The engines load one at a time, the active models last. Watch progress:
 
 ```bash
-docker compose logs -f vif-model-qwen-qwen3-vl-4b-instruct-fp8   # the default model's download + load
+docker compose logs -f vif-model-qwen-qwen3-5-4b   # the default model's download + load
 docker compose ps                                                 # every vif-model-* flips to (healthy)
 ```
 
@@ -76,7 +76,7 @@ stream ─▶ Engine (WSE + plugin) ──WebSocket──▶ VIS ──▶ manag
 - **The active models serve.** Several can serve at once, on one GPU or spread over several. The others rest, either **asleep** (hot tier) or **parked** (cold tier); see [Tiers](#tiers-hot-and-cold). Which models are active is configured on the **VLM Config** page; changing it is a call to VIS, and no container is recreated.
 - **One endpoint.** Streams use `http://video-intelligence-service.docker:5001/v1`, VIS's own port. VIS routes each request by the `model_name` it carries. The address the old single sidecar answered on, `http://vlm.docker:8000/v1`, is served the same way, so older configs keep working. The engines sit on an internal network that only VIS joins, and no engine port is ever published.
 - **A stream either follows or pins.** An empty `model_name` (shown as **Default** in the Manager) follows the active model marked **Default**: move the marker to another model and the stream moves with it. A named `model_name` pins the stream to that model, and a pinned stream **degrades** (empty results, `degraded: true`, reported as `engine_asleep`) while that model is not active.
-- **The active models persist.** They are stored in the overlay's `serving` member (see [the VLM Config page](#the-vlm-config-page)). When the overlay has none, VIS seeds a set of one: the first catalog model the overlay does not disable (Qwen3-VL 4B), on GPU 0 (or the single card `VLM_GPU_IDS` names).
+- **The active models persist.** They are stored in the overlay's `serving` member (see [the VLM Config page](#the-vlm-config-page)). When the overlay has none, VIS seeds a set of one: the first catalog model the overlay does not disable (Qwen3.5 4B), on GPU 0 (or the single card `VLM_GPU_IDS` names).
 
 Everything the engines share lives in four bind mounts under `./vis/`:
 
@@ -165,14 +165,14 @@ Multiple engines can share one VIS deployment — point each engine's `VIS_HOST`
 
 "Needs a card of" is the catalog's `min_vram_gb`: [pre-flight](#sizing-and-pre-flight) refuses a model whose floor is above your card's memory. The weights of all five come to about 70 GB of disk under `./vis/vlm-models`. `GET /vlm/models` (below) lists the catalog as your deployment resolved it, including anything you added or disabled in the [overlay](#customizing-the-deployment-the-catalog-overlay).
 
-Which of these models serve is a deployment decision, made once on the **VLM Config** page (see [the VLM Config page](#the-vlm-config-page)): the **active models**, one of them marked **Default**. A fresh deployment has one active model, Qwen3-VL 4B.
+Which of these models serve is a deployment decision, made once on the **VLM Config** page (see [the VLM Config page](#the-vlm-config-page)): the **active models**, one of them marked **Default**. A fresh deployment has one active model, Qwen3.5 4B.
 
 ### Picking a model for a stream
 
 Open the VIF configuration page in the Engine Manager (`http://localhost:8088`), choose a VLM stream's configuration (or the **Stream Config Defaults**) and go to its **VLM Analysis** section; the VOD analysis editor has the same dropdown:
 
 1. Under **VLM Server**, keep **Managed by this deployment**. The **Model Name** dropdown then lists the deployment's models, each with its state and tier, for example `Gemma 3 4B Instruct (status: not active · asleep · hot tier)`. The **?** beside it explains every status.
-2. The first choice, **Default**, follows the active model that carries the Default marker and names it: `Default (follows Qwen3-VL 4B Instruct (FP8), status: active)`. Picking any model by name pins the stream to it.
+2. The first choice, **Default**, follows the active model that carries the Default marker and names it: `Default (follows Qwen3.5 4B, status: active)`. Picking any model by name pins the stream to it.
 3. Pick a model that is not active and the line under the dropdown says so: `not active: add it in VLM Config`. A stream pinned to it degrades until it is added to the active models; nothing here activates it.
 
 These screens only choose: they never change which models serve, and **Save** saves the stream's config as usual. Under a gated model the **HuggingFace token** field lets you store a token (see [Gated models](#gated-models-and-the-huggingface-token)), and the **Engine logs** disclosure shows the output of any engine.
@@ -220,7 +220,7 @@ Every model has its own engine, all of them resident, but only the active models
 
 Hot returns in seconds but costs host RAM; cold costs nothing while resting and returns with a cold start. A model removed from the active models rests at its own tier, and VIS proves a model it adds with a real request before it reports it serving.
 
-**By default only the Default model runs.** Every shipped model is cold: with `--profile vlm`, the Default (Qwen3-VL 4B unless you change it) loads and serves, and every other model stays parked, holding no GPU memory and no host RAM until you add it to the active models or make it hot. Making a model hot is an explicit choice, and it costs this much while the model rests (measured on an L40S):
+**By default only the Default model runs.** Every shipped model is cold: with `--profile vlm`, the Default (Qwen3.5 4B unless you change it) loads and serves, and every other model stays parked, holding no GPU memory and no host RAM until you add it to the active models or make it hot. Making a model hot is an explicit choice, and it costs this much while the model rests (measured on an L40S):
 
 | Model | GPU memory while asleep | Host RAM while asleep |
 |---|---|---|
@@ -287,7 +287,7 @@ VIS ships the model catalog: every supported model's sizing, tuning per GPU clas
 {
   "version": 1,
   "models": [
-    { "id": "Qwen/Qwen3-VL-4B-Instruct-FP8", "gpu_memory_utilization": 0.45 },
+    { "id": "Qwen/Qwen3.5-4B", "gpu_memory_utilization": 0.45 },
     { "id": "nvidia/Cosmos3-Nano", "tier": "cold" },
     { "id": "google/gemma-3-4b-it", "disabled": true }
   ]
@@ -423,9 +423,9 @@ The set lives in the overlay's `serving` member:
 {
   "version": 1,
   "serving": {
-    "default": "Qwen/Qwen3-VL-4B-Instruct-FP8",
+    "default": "Qwen/Qwen3.5-4B",
     "models": [
-      { "id": "Qwen/Qwen3-VL-4B-Instruct-FP8", "gpu": 0, "gpu_memory_utilization": null },
+      { "id": "Qwen/Qwen3.5-4B", "gpu": 0, "gpu_memory_utilization": null },
       { "id": "nvidia/Cosmos3-Edge", "gpu": 0, "gpu_memory_utilization": 0.3 }
     ]
   }
@@ -624,7 +624,7 @@ An engine that is resting is **healthy** as far as Docker is concerned, so `dock
 
 Earlier releases ran one `vlm` container (hostname `vlm.docker`) configured by `vlm-env/*.env` files and `VLM_CONF`. The managed engines replace it in one step: `vlm-env/`, `VLM_CONF` and `docker-compose.vlm-multi.yaml` no longer exist, and nothing reads them.
 
-**The model you served does not carry over by itself.** The active models live in the overlay's `serving` member, and the old sidecar never wrote one, so on the first start VIS seeds a set of one: the first catalog model (Qwen3-VL 4B), whatever `VLM_CONF` said. To come up serving the model the sidecar served instead, write the set into `./vis/models/vlm-catalog.local.json` before the first start (the file is created if it does not exist; `id` is the model's catalog id):
+**The model you served does not carry over by itself.** The active models live in the overlay's `serving` member, and the old sidecar never wrote one, so on the first start VIS seeds a set of one: the first catalog model (Qwen3.5 4B), whatever `VLM_CONF` said. The sidecar's default model, Qwen3-VL 4B Instruct (FP8), is no longer in the catalog: a config that still names it on the managed endpoint (a chain stage, a verification, a Verify review) follows the Default model instead, and VIS logs a warning for it. To keep serving it, add it as a [custom model](#adding-your-own-model-an-overlay-entry-and-a-slot) and name it in the set; a config naming it is then pinned to it again. To come up serving the model the sidecar served instead, write the set into `./vis/models/vlm-catalog.local.json` before the first start (the file is created if it does not exist; `id` is the model's catalog id):
 
 ```json
 {
@@ -633,12 +633,12 @@ Earlier releases ran one `vlm` container (hostname `vlm.docker`) configured by `
 }
 ```
 
-Or add the model on the **VLM Config** page after the first start, mark it Default and remove Qwen. Custom per-model settings (`VLM_*` in the old `.env`) do not carry over either; write them as fields of the model's entry in the same file (see [the overlay](#customizing-the-deployment-the-catalog-overlay)).
+Or add the model on the **VLM Config** page after the first start, mark it Default and remove Qwen3.5 4B. Custom per-model settings (`VLM_*` in the old `.env`) do not carry over either; write them as fields of the model's entry in the same file (see [the overlay](#customizing-the-deployment-the-catalog-overlay)).
 
 **Upgrading.**
 
 1. Stop the old stack with the old release's files: `docker compose --profile default --profile vlm down`. The old sidecar holds the GPU.
-2. If the sidecar served a model other than Qwen, write the `serving` member above into `./vis/models/vlm-catalog.local.json`.
+2. To keep serving the sidecar's model instead of Qwen3.5 4B, write the `serving` member above into `./vis/models/vlm-catalog.local.json` (Qwen3-VL 4B, the sidecar's default, as a custom model).
 3. Pull this release and start it: `docker compose --profile default --profile vlm up -d --remove-orphans`.
 4. Stream configs that point at `http://vlm.docker:8000/v1` keep working with no edit. The first time the Engine loads its configs after the upgrade it also moves every VLM block that names the old sidecar to the managed endpoint with an empty `model_name` (follows the Default model), keeping a `*.pre-follow-active` copy of each file it changed. The plugin reference describes that migration: [Upgrading to the managed VLM engines, and back](README.wse-plugin.md#upgrading-to-the-managed-vlm-engines-and-back).
 5. The first boot downloads and compiles every active or hot model you did not already have, so it takes long; your existing `./vis/vlm-models` and `./vis/vlm-cache` are reused as they are.
@@ -649,7 +649,7 @@ The old `VLM_*` knobs no longer configure anything; [move your tuning into the o
 
 1. Stop the engines with this release's files first: `docker compose --profile default --profile vlm down`.
 2. Restore the Engine's configs from the `*.pre-follow-active` copies (see [the plugin reference](README.wse-plugin.md#upgrading-to-the-managed-vlm-engines-and-back)), and name a model in any config you saved since that follows the Default model: earlier releases do not accept an empty `model_name`.
-3. Bring the older release up, from that release's own files, with the same `.env`. That release picks its model with `VLM_CONF`: set it in `.env` if the model you were serving was not Qwen.
+3. Bring the older release up, from that release's own files, with the same `.env`. That release picks its model with `VLM_CONF`: set it in `.env` if the model you were serving was not its default, Qwen3-VL 4B.
 
 The older release reuses `./vis/vlm-models` and `./vis/vlm-cache` as they are and ignores `./vis/vlm-state`.
 
