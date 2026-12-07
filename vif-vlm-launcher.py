@@ -224,13 +224,16 @@ THE POOL DUTIES, when several engines share one card:
     set) loads LAST. Each engine's memory reservation is sized on the
     assumption that every other engine is asleep while it loads, and one that
     loads awake stays awake, so it cannot load first. Before it asks for the
-    lock it waits until every other engine whose
+    lock it waits until every other engine on its card whose
     spec says `asleep` has published its readiness marker (loaded, and asleep)
     or rests parked (spec `parked`, or `asleep` without sleep mode). An
     engine whose spec says `parked` is waited for only while its `ready/` or
     `awake/` marker is still there (a park keeps them until the card has the
     memory back); engines held parked by a crash note about their current
-    spec are never waited for. The wait is bounded by
+    spec are never waited for, and neither are those the LOAD GUARD holds
+    parked (they load only once nothing serves on their card, so waiting for
+    them would wait for whatever holds them). An engine whose spec cannot be
+    read is waited for wherever it is. The wait is bounded by
     VIF_POOL_LOAD_TIMEOUT_SECONDS, then it loads anyway with a WARNING naming
     who it gave up on. It ends early, parked, if the spec stops saying
     `awake`, and so does the wait for the load lock: an engine never loads on
@@ -396,7 +399,7 @@ from types import FrameType
 from typing import IO, Any, Callable, TextIO
 
 # Bump on every edit to this file.
-LAUNCHER_REVISION: str = "2026-11-23.1"
+LAUNCHER_REVISION: str = "2026-12-07.2"
 
 EXIT_HEALTH_TIMEOUT: int = 75
 EXIT_CONFIG: int = 78
@@ -457,6 +460,32 @@ WEIGHT_SUFFIXES: tuple[str, ...] = (".safetensors", ".bin", ".pt", ".pth", ".ggu
 # profiling and graph capture.
 WEIGHTS_LOADED: re.Pattern[bytes] = re.compile(
     rb"Loading weights took|Model loading took"
+)
+
+# The kernel's tables of TCP sockets, world-readable: each line names a
+# socket's local address and port in hex, its state and its owner's uid.
+TCP_TABLES: tuple[str, ...] = ("/proc/net/tcp", "/proc/net/tcp6")
+TCP_LISTEN_STATE: str = "0A"
+
+
+def _table_word(packed: bytes) -> str:
+    """Four address bytes as those tables print them: a host-order integer."""
+    return f"{int.from_bytes(packed, sys.byteorder):08X}"
+
+
+_TABLE_LOOPBACK: str = _table_word(bytes([127, 0, 0, 1]))
+_TABLE_ANY: str = "0" * 8
+_TABLE_V4_MAPPED: str = "0" * 16 + _table_word(bytes([0, 0, 255, 255]))
+# The local addresses a connection to 127.0.0.1 can land on: loopback itself,
+# every address, and the v6 forms of both.
+LISTENS_FOR_LOOPBACK: frozenset[str] = frozenset(
+    {
+        _TABLE_LOOPBACK,
+        _TABLE_ANY,
+        "0" * 32,
+        _TABLE_V4_MAPPED + _TABLE_LOOPBACK,
+        _TABLE_V4_MAPPED + _TABLE_ANY,
+    }
 )
 
 _TRUE: frozenset[str] = frozenset({"1", "true", "yes"})
@@ -1955,6 +1984,8 @@ class Peer:
     decision: str = ""
     # The card its spec pins; unset is the first visible GPU.
     gpu_ids: str = ""
+    # Sized by VIS to load beside the engines serving on its card.
+    gpu_shared: bool = False
 
 
 def same_card(mine: str, theirs: str) -> bool:
@@ -2119,6 +2150,35 @@ class ParkedStub:
         log("parked stub stopped.")
 
 
+def listener_uids(port: int, tables: tuple[str, ...] = TCP_TABLES) -> list[int] | None:
+    """
+    The owner of every socket listening where 127.0.0.1:`port` lands, one per
+    socket; None when the first table (IPv4, which Linux always has) cannot be
+    read. A later table that is missing (no IPv6) lists nothing.
+    """
+    uids: list[int] = []
+    for index, table in enumerate(tables):
+        try:
+            lines: list[str] = Path(table).read_text(encoding="ascii").splitlines()
+        except (OSError, ValueError):
+            if index == 0:
+                return None
+            continue
+        for line in lines:
+            fields: list[str] = line.split()
+            if len(fields) < 8 or fields[3] != TCP_LISTEN_STATE:
+                continue
+            local: tuple[str, str, str] = fields[1].rpartition(":")
+            try:
+                if int(local[2], 16) != port:
+                    continue
+                if local[0].upper() in LISTENS_FOR_LOOPBACK:
+                    uids.append(int(fields[7]))
+            except ValueError:
+                continue
+    return uids
+
+
 class Engine:
     """The vLLM child process, its pool duties, and the state it is told to be in."""
 
@@ -2173,6 +2233,8 @@ class Engine:
         self._memory_stop: threading.Event = threading.Event()
         self._memory_next_sample: float = 0.0
         self._gate_announced: str = ""
+        # The foreign listener (or unreadable table) last warned about.
+        self._listener_announced: str = ""
         self._starting_file: str = env_value(
             environ, "VIF_STARTING_FILE", DEFAULT_STARTING_FILE
         )
@@ -2277,6 +2339,7 @@ class Engine:
                     spec_digest=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
                     decision=decision_digest(document),
                     gpu_ids=str(document.get("gpu_ids") or ""),
+                    gpu_shared=document.get("gpu_shared") is True,
                 )
             )
         return peers
@@ -2300,24 +2363,38 @@ class Engine:
 
     def pool_still_loading(self) -> list[str]:
         """
-        The other engines that should be asleep and are not loaded yet, and
-        those told to park that still hold the card.
+        The other engines on this card that should be asleep and are not
+        loaded yet, and those told to park that still hold the card.
 
         One whose last load of this very spec died is not coming: its launcher
-        stays parked until the spec asks for something else. One told to park
-        keeps its markers until the card has its memory back.
+        stays parked until the spec asks for something else. Nor is one its
+        load guard holds parked: it loads only once nothing serves on its
+        card, and this engine is about to. One told to park keeps its markers
+        until the card has its memory back. A spec that cannot be read is
+        waited for, wherever it is.
         """
+        peers: list[Peer] = self._peer_specs()
         pending: list[str] = []
-        for peer in self._peer_specs():
+        for peer in peers:
+            if peer.desired is None:
+                pending.append(peer.model)
+                continue
+            if not same_card(self.plan.gpu_ids, peer.gpu_ids):
+                continue
             if peer.desired is DesiredState.PARKED:
                 if self._peer_loaded(peer) or self._peer_awake(peer):
                     pending.append(peer.model)
                 continue
             if peer.desired is DesiredState.AWAKE:
                 continue
-            if peer.desired is None:
-                pending.append(peer.model)
-            elif not self._peer_loaded(peer) and not self._peer_crash_parked(peer):
+            if (
+                not self._peer_loaded(peer)
+                and not self._peer_crash_parked(peer)
+                and not (
+                    not peer.gpu_shared
+                    and self._serving_on(peer.gpu_ids, engine_key(peer.model), peers)
+                )
+            ):
                 pending.append(peer.model)
         return pending
 
@@ -2328,7 +2405,7 @@ class Engine:
         Every engine's memory reservation assumes the others are asleep while
         it loads, and an engine that loads awake stays awake. So before it
         asks for the load lock, an engine that should be serving waits for
-        every other engine whose spec says `asleep` to be loaded (its
+        every other engine on its card whose spec says `asleep` to be loaded (its
         readiness marker) or to rest parked. Bounded: an engine that never
         arrives must not keep the pool from serving.
 
@@ -2377,13 +2454,20 @@ class Engine:
         marker only at its next poll. An `awake` spec that is not loaded yet
         is the boot order's serving engine, waiting for this one to load first.
         """
-        own: str = engine_key(self.plan.model)
-        peers: list[Peer] = self._peer_specs()
+        return self._serving_on(
+            self.plan.gpu_ids, engine_key(self.plan.model), self._peer_specs()
+        )
+
+    def _serving_on(self, gpu_ids: str, own: str, engines: list[Peer]) -> list[str]:
+        """
+        What `serving_elsewhere` answers for the engine keyed `own` pinned to
+        `gpu_ids`, from these engines' specs; also how the boot order tells a
+        peer the guard holds.
+        """
         elsewhere: set[str] = {
             engine_key(peer.model)
-            for peer in peers
-            if peer.desired is not None
-            and not same_card(self.plan.gpu_ids, peer.gpu_ids)
+            for peer in engines
+            if peer.desired is not None and not same_card(gpu_ids, peer.gpu_ids)
         }
         names: set[str] = set()
         if self.plan.awake_dir:
@@ -2398,10 +2482,11 @@ class Engine:
         if self.plan.ready_dir:
             names.update(
                 engine_key(peer.model)
-                for peer in peers
+                for peer in engines
                 if peer.desired is DesiredState.AWAKE
+                and engine_key(peer.model) != own
                 and self._peer_loaded(peer)
-                and same_card(self.plan.gpu_ids, peer.gpu_ids)
+                and same_card(gpu_ids, peer.gpu_ids)
             )
         return sorted(names)
 
@@ -2994,12 +3079,46 @@ class Engine:
             # normal case while the model loads -- stay quiet about it.
             try:
                 with urllib.request.urlopen(url, timeout=5) as response:
-                    if 200 <= response.status < 300:
+                    if 200 <= response.status < 300 and self.port_is_ours():
                         return 0
             except (urllib.error.URLError, OSError):
                 pass
             pause(self.plan.health_poll_seconds)
         return 1
+
+    def port_is_ours(self) -> bool:
+        """
+        Whether what listens on this engine's port is this launcher's own.
+
+        The port is any local user's to bind while no engine holds it (the
+        stub is stopped before the load lock is waited for), and whoever
+        answers there would be taken for the engine and handed VLLM_API_KEY.
+        The engine is this launcher's child, so its sockets carry this uid.
+        Where the kernel's table cannot be read nothing is proven, and the
+        port is not trusted: said once.
+        """
+        uids: list[int] | None = listener_uids(self.plan.port)
+        problem: str = ""
+        if uids is None:
+            problem = (
+                f"{TCP_TABLES[0]} cannot be read, so who listens on port "
+                f"{self.plan.port} is not known: it is not taken for the "
+                "engine, and VLLM_API_KEY is not sent to it."
+            )
+        else:
+            foreign: list[int] = sorted(set(uids) - {os.getuid()})
+            if foreign:
+                problem = (
+                    f"port {self.plan.port} is held by a listener this launcher "
+                    f"did not start (uid {', '.join(str(uid) for uid in foreign)}; "
+                    f"the launcher runs as uid {os.getuid()}): it is not taken "
+                    "for the engine, and VLLM_API_KEY is not sent to it."
+                )
+        if problem != self._listener_announced:
+            self._listener_announced = problem
+            if problem:
+                warn(problem)
+        return not problem
 
     # -- the desired state --------------------------------------------------
 
@@ -3078,6 +3197,9 @@ class Engine:
         request: urllib.request.Request = urllib.request.Request(
             f"http://127.0.0.1:{self.plan.port}{path}", method="POST"
         )
+        if not self.port_is_ours():
+            warn(f"{what} not sent.")
+            return False
         api_key: str = env_value(self.child_env, "VLLM_API_KEY")
         if api_key:
             request.add_header("Authorization", f"Bearer {api_key}")
