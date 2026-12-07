@@ -1,6 +1,6 @@
 # Wowza Streaming Engine · Video Intelligence Framework
 
-**Real-time computer vision for Wowza Streaming Engine — object detection, scene understanding, vision-language analysis, and synthetic video detection. Runs on your own servers, so your video never leaves your network.**
+**Real-time computer vision for Wowza Streaming Engine — object detection, motion detection, scene understanding, vision-language analysis, and synthetic video detection. Runs on your own servers, so your video never leaves your network.**
 
 Using VIF, incoming streams in Wowza Streaming Engine can be matched for real-time AI analysis across edge and cloud environments. The stream name determines which type of AI analysis is performed. This repository contains the Docker Compose setup files, working default configuration, and sample videos. VIF can also be installed directly on an existing Wowza Streaming Engine server using [platform installers](https://www.wowza.com/docs/install-wse-video-intelligence-module) available from the [Wowza portal](https://portal.wowza.com/account/downloads#vif).
 
@@ -27,8 +27,8 @@ For a first test, one server with a supported GPU is simplest. For production, w
 | | |
 |---|---|
 | **What it is** | Ready-to-run WSE configuration with prebuilt plugin JARs for video intelligence workflows |
-| **Primary workflows** | Object detection and scene understanding |
-| **Optional workflows** | VLM analysis and Synthetic Video Detection |
+| **Primary workflows** | Object detection, motion detection, and VLM analysis (including scene understanding) |
+| **Optional workflow** | Synthetic Video Detection |
 | **How it runs** | `docker compose up` starts `wse` (Wowza Streaming Engine), `manager` (Engine Manager UI), and `video-intelligence-service-gpu` (Video Intelligence Service, or VIS, running on GPU). A one-shot `vis-init` helper runs first to prepare VIS mounts. |
 | **Alternative workflow (optional)** | `docker compose --profile wse up` starts only `wse` and `manager` when connecting to a remote VIS endpoint. |
 | **VI Service deployment** | Connect to a remote VI Service instance (`wss://`) or run VIF locally via Docker |
@@ -37,7 +37,7 @@ For a first test, one server with a supported GPU is simplest. For production, w
 - [Docker Engine](https://docs.docker.com/engine/install/) and [Docker Compose v2](https://docs.docker.com/compose/install/)
 - A valid [Wowza Streaming Engine](https://auth.wowza.com/register?type=engine) license key
 - A valid Video Intelligence Service license (`VIS_LICENSE`) for local VIS deployments
-- For local GPU inference: an NVIDIA GPU with driver **570+** and **CUDA 12.8+**, plus the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+- For local GPU inference: an NVIDIA GPU with driver **580+** and **CUDA 12.8+**, plus the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 - (Optional) [FFmpeg](https://www.ffmpeg.org/download.html) for publishing test streams
 
 > [!TIP]
@@ -53,8 +53,11 @@ For a first test, one server with a supported GPU is simplest. For production, w
 - [Default Model Coverage and Configuration](#default-model-coverage-and-configuration)
 - [Updating VIF Configuration](#updating-vif-configuration)
 - [Plugin Configuration Reference](#plugin-configuration-reference)
+- [Motion Detection](#motion-detection)
 - [Synthetic Video Detection (Optional)](#synthetic-video-detection-optional)
+- [Model chaining through the v2 API](docs/MODEL_CHAINING.md)
 - [Deploying Your Own VIF Service (Optional)](#deploying-your-own-vif-service-optional)
+- [Deploying on AWS (EC2)](docs/AWS_DEPLOYMENT.md)
 - [Compute Requirements (Self-Hosted VIF)](#compute-requirements-self-hosted-vif)
 - [Running VIS Only (Optional)](#running-vis-only-optional)
 - [Running on NVIDIA Jetson (Optional)](#running-on-nvidia-jetson-optional)
@@ -107,10 +110,12 @@ Example:
 WSE_LICENSE_KEY=REPLACE_WITH_YOUR_WSE_LICENSE_KEY
 WSE_ADMIN_USER=admin
 WSE_ADMIN_PASSWORD=CHANGE_THIS_PASSWORD
+IPWHITELIST=127.0.0.1,172.*.*.*,192.168.*.*,10.*.*.*
 VIS_PROTOCOL=ws
 VIS_HOST=video-intelligence-service.docker
 VIS_PORT=5001
-VIS_API_KEY=REPLACE_WITH_YOUR_VIS_API_KEY
+VIS_API_KEY=REPLACE_WITH_A_STRONG_RANDOM_KEY
+SECURE_MODE=true
 VIS_LICENSE=REPLACE_WITH_YOUR_VIS_LICENSE
 ```
 
@@ -121,7 +126,8 @@ VIS_LICENSE=REPLACE_WITH_YOUR_VIS_LICENSE
 
 > [!CAUTION]  
 > `WSE_ADMIN_USER` and `WSE_ADMIN_PASSWORD` bootstrap local Manager/REST access. Do not keep defaults — use a strong password.  
-> `VIS_API_KEY` protects access to the Video Intelligence Service. Use a long, random, high-entropy key and rotate it regularly.  
+> `VIS_API_KEY` protects access to the Video Intelligence Service — generate a long, random, high-entropy key (e.g. `openssl rand -hex 32`) and rotate it regularly. VIS refuses to start without one while `SECURE_MODE=true` (the default).  
+> `IPWHITELIST` limits which source IPs may call the WSE REST API. The default covers localhost and private ranges — add your admin IP only if you call the REST API remotely.  
 
 #### 2. Verify your GPU and Docker can see it:
 
@@ -134,7 +140,7 @@ VIS_LICENSE=REPLACE_WITH_YOUR_VIS_LICENSE
    docker run --rm --gpus 'all' -e NVIDIA_DRIVER_CAPABILITIES=video,compute,utility nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi
    ```
    You're ready when you see:
-   * Driver version **570 or higher**
+   * Driver version **580 or higher**
    * CUDA version **12.8 or higher**
    * Your GPU listed by name
    
@@ -165,8 +171,11 @@ VIS_LICENSE=REPLACE_WITH_YOUR_VIS_LICENSE
    | `443` | HTTPS | TLS |
    | `554` | RTSP | RTSP |
    | `1935` | TCP | RTMP |
+   | `6970-6999` | UDP | WebRTC |
    | `8087` | HTTP | REST API |
+   | `8088` | HTTP | Manager UI |
    | `8089` | HTTP | REST API docs (if enabled) |
+   | `8443` | HTTPS | Manager UI (TLS) |
    | `10000` | UDP | SRT |
    
 > [!NOTE]
@@ -198,7 +207,7 @@ What this enables:
 
 This persistence makes testing and iteration easier, but after major WSE, VIS, model, or plugin changes you may need to remove outdated persisted files before retesting:
 
-- `./wse/*` can preserve older runtime or config state that masks image changes.
+- `./wse/*` can preserve older runtime or config state that masks image changes. `./wse/conf/Server.xml` in particular is seeded from the image once: a setting a newer release ships, such as the `restUserHTTPHeaders` CORS policy the Manager needs against an Engine on digest authentication, reaches an existing checkout only when you update the file by hand (the value is in [docs/README.wse-plugin.md](docs/README.wse-plugin.md)).
 - `./vis/models/engines` can preserve stale TensorRT engines built for an older runtime, model set, or GPU environment.
 - Take care with `./vis/models/`: it may also contain custom model weights (`.pth`) that you want to keep.
 
@@ -275,7 +284,7 @@ To test a custom model, copy your model weights/checkpoint file (`.pth`) into `.
 
 You can update VIF defaults and per-stream settings in two ways:
 
-- **WSE Manager UI:** Open the [VIF configuration](http://localhost:8088/Home.htm#plugin/server/vif/stream-config.html) page to add or update stream rules (for example `object.*`, `scene.*`, `vlm.*`, and `synthetic.*`), including event listeners, class names, thresholds, and service connection settings.
+- **WSE Manager UI:** Open the [VIF configuration](http://localhost:8088/Home.htm#plugin/server/vif/stream-config.html) page to add or update stream rules (for example `object.*`, `scene.*`, `motion.*`, `vlm.*`, and `synthetic.*`), including event listeners, class names, thresholds, and service connection settings.
 - **REST API:** Use the WSE REST API for scripted updates to defaults and per-stream overrides.
 
 > [!NOTE]
@@ -295,15 +304,23 @@ Use [`README.wse-plugin.md`](docs/README.wse-plugin.md) as the detailed configur
 - Includes field-level options and behavior for VIF settings exposed through the Manager UI, REST API, and the underlying `conf.modules/vif` configuration files.
 - Useful when tuning object detection settings (for example `model_name`, `checkpoint_path`, thresholds, and per-stream overrides).
 
+## Motion Detection
+
+VIF can detect **movement** on a live stream or a VOD file via `detector_type: "motion"`: consecutive frames are differenced and every moving region is reported as a tracked bounding box whose confidence carries the distance it has travelled. It runs on the CPU inside the Video Intelligence Service — no model, no GPU, no extra services — which makes it cheap enough to run on every stream, or to use as a chain's entry stage that wakes object detection or a VLM only when something moves.
+
+See [`docs/MOTION_DETECTION.md`](docs/MOTION_DETECTION.md) for the quick start, tuning (`sensitivity`, `min_displacement`, `merge_distance`, `suppress_global_changes`), result semantics, the whole-picture filter and how to switch it off, and the chain gate pattern.
+
 ## Synthetic Video Detection (Optional)
 
-VIF can flag **synthetic / AI-generated** video on a live stream via the optional `detector_type: "synthetic"` analyzer, backed by the **NVIDIA Synthetic Video Detector (SVD) NIM**. It is opt-in and bring-your-own endpoint: bring up the bundled NIM sidecar with `docker compose --profile default --profile svd up -d`, or point a stream at a hosted/self-hosted SVD endpoint. The NIM image is access-gated through NVIDIA NGC and needs an NVENC/NVDEC GPU (T4/A10/A16/A40/L4/L40/L40S/RTX 4090/5090/RTX PRO 6000 Blackwell — **not** A100/H100/B100).
+VIF can flag **synthetic / AI-generated** video on a live stream via the optional `detector_type: "synthetic"` analyzer, backed by the **NVIDIA Synthetic Video Detector (SVD) NIM**. It is opt-in and bring-your-own endpoint: bring up the bundled NIM sidecar with `docker compose --profile default --profile svd up -d`, or point a stream at a hosted/self-hosted SVD endpoint. The NIM image is access-gated through NVIDIA NGC (AI for Media Private Access Program) and needs an NVENC/NVDEC GPU (T4/A10/A16/A40/L4/L40/L40S/RTX 4090/5090/RTX PRO 6000 Blackwell — **not** A100/H100/B100).
 
 See [`docs/SYNTHETIC_VIDEO_DETECTOR.md`](docs/SYNTHETIC_VIDEO_DETECTOR.md) for the full deployment, GPU support matrix, air-gapped pre-seed, stream-config, and EU AI Act context.
 
 ## Deploying Your Own VIF Service (Optional)
 
 If you want your own Video Intelligence Service deployment (for example on NVIDIA Brev), see [`docs/VIS_DEPLOYMENT.md`](docs/VIS_DEPLOYMENT.md).
+
+To run the full stack (Engine + Manager + VIS) on AWS, see [`docs/AWS_DEPLOYMENT.md`](docs/AWS_DEPLOYMENT.md) — EC2 instance sizing, the recommended AMI, security groups, and a first test stream.
 
 ## Compute Requirements (Self-Hosted VIF)
 

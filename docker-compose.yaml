@@ -106,7 +106,7 @@ x-vif-model-engine: &vif-model-engine
 services:
     wse:
         hostname: wse.docker
-        image: wowza/wowza-streaming-engine:vif-1.1.0
+        image: wowza/wowza-streaming-engine:vif-1.2.1
         pull_policy: always
         #platform: linux/arm64
         profiles: ["", "wse", "wse-only", "default"]
@@ -158,7 +158,7 @@ services:
 
     manager:
         hostname: wsem.docker
-        image: wowza/wowza-streaming-engine-manager:vif-1.1.0
+        image: wowza/wowza-streaming-engine-manager:vif-1.2.1
         pull_policy: always
         #platform: linux/arm64
         profiles: ["", "wse", "wsem", "default"]
@@ -168,6 +168,10 @@ services:
             - REST_API_DOCUMENTATION=disabled #enabled | disabled | remove to not change <http://localhost:8088/RESTAPIDocumentation/>
             - ADMIN_USER=${WSE_ADMIN_USER}
             - ADMIN_PASSWORD=${WSE_ADMIN_PASSWORD}
+            # Manager over HTTPS. The VIF pages then call the Engine REST API over HTTPS too,
+            # so the wse container's RESTInterface (port 8087) needs its own SSLConfig with a
+            # keystore, or the VIF tab reports the Engine as offline. See "Manager over
+            # HTTPS" in docs/README.wse-plugin.md.
             # - JKS_FILE=/usr/local/tomcat/conf/tls.jks
             # - JKS_PASSWORD=tbd
             # - WSE_PLAYBACK_HOST=tbd
@@ -185,7 +189,7 @@ services:
     # then exits (VIS waits via depends_on). Reuses the VIS image -- no extra
     # pull, no GPU needed.
     vis-init:
-        image: wowza/wowza-video-intelligence-service:1.1.0-gpu
+        image: wowza/wowza-video-intelligence-service:1.2.1-gpu
         pull_policy: always
         profiles: ["", "vi-service", "default", "vlm"]
         user: "0:0"
@@ -199,7 +203,7 @@ services:
 
     video-intelligence-service-gpu:
         hostname: video-intelligence-service.docker
-        image: wowza/wowza-video-intelligence-service:1.1.0-gpu
+        image: wowza/wowza-video-intelligence-service:1.2.1-gpu
         pull_policy: always
         #platform: linux/arm64
         # `vlm` too: the managed engines are nothing without VIS, which writes
@@ -228,7 +232,12 @@ services:
         # - TRT_MODELS=object-detection-nano,my-custom-model.pth
         # License key string required to run VIS
           - VIS_LICENSE=${VIS_LICENSE}
-        # Optional: Enable SSL/TLS for HTTPS and WSS
+        # Optional: Enable SSL/TLS for HTTPS and WSS. Pick ONE source; setting
+        # variables from both is a startup error. See docs/VIS_DEPLOYMENT.md.
+        # A) The keystore Engine already uses (JKS or PKCS12, one key entry):
+        # - SSL_KEYSTORE_PATH=/certs/example.streamlock.net.jks
+        # - SSL_KEYSTORE_PASSWORD=your-keystore-password
+        # B) A PEM key and certificate:
         # - SSL_KEYFILE=/certs/server-key.pem
         # - SSL_CERTFILE=/certs/server-cert.pem
         # - SSL_KEYFILE_PASSWORD=optional-key-password
@@ -269,8 +278,10 @@ services:
         # engines, or write the cache at runtime. Swap the line below for:
         #   - ./vis/models:/build/models:ro
           - ./vis/models:/build/models
-        # Optional: Mount SSL certificates for HTTPS/WSS
+        # Optional: Mount the PEM certificates, or the keystore Engine already
+        # has, for HTTPS/WSS (must be readable by uid 1001)
         # - ./certs:/certs:ro
+        # - ./wse/conf/example.streamlock.net.jks:/certs/example.streamlock.net.jks:ro
         # Optional: Mount for RT-DETR v2 model cache (for offline usage).
         # HOME=/build for the vis user, so HF caches under /build/.cache.
         # - ~/.cache/huggingface:/build/.cache/huggingface:ro
@@ -424,9 +435,9 @@ services:
     #
     # ACCESS-GATED IMAGE: nvcr.io/nim/nvidia/synthetic-video-detector is
     # distributed through NVIDIA NGC / NVIDIA AI Enterprise and requires the
-    # VI-550 partnership entitlement. Before first run, authenticate to NGC
-    # and set NGC_API_KEY in .env (the container also reads it to pull the
-    # model profile on first boot):
+    # AI for Media Private Access Program entitlement. Before first run,
+    # authenticate to NGC and set NGC_API_KEY in .env (the container also
+    # reads it to pull the model profile on first boot):
     #   docker login nvcr.io   # username: $oauthtoken   password: <NGC_API_KEY>
     #
     # Streams opt in by setting `endpoint: "svd.docker:8001"` in their
