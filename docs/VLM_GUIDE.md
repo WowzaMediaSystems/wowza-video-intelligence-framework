@@ -189,6 +189,7 @@ The operations behind the Manager are plain HTTP on VIS (`X-API-Key` as for the 
 curl -H "X-API-Key: $VIS_API_KEY" http://<VIS host>:5001/vlm/models                  # catalog, residency, state, tier, active, default
 curl -H "X-API-Key: $VIS_API_KEY" http://<VIS host>:5001/vlm/status                  # progress, engines, log tails
 curl -H "X-API-Key: $VIS_API_KEY" http://<VIS host>:5001/vlm/gpus                    # the cards and who is placed on them
+curl -X POST -H "X-API-Key: $VIS_API_KEY" http://<VIS host>:5001/vlm/remotes/remote/<name>/probe   # test a remote endpoint with its stored key
 ```
 
 In `GET /vlm/models`, `active` means "in the active models" (for an adapter, its base is), `default` marks the Default, `gpu` is the card, `active_reason` says why an active model is not serving, and `active_model` is the Default. The active models are changed through the overlay (`PUT /vlm/overlay`, see [the routes](#the-routes)); `POST /vlm/models/<id>/activate` is "make this model the Default". VIS's port is not published by default; uncomment the `ports:` block on the VIS service to reach these from the host, and keep `VIS_API_KEY` set. A request that cannot work is refused at once with a message that ends with what to do about it. The wire details (every field and refusal code) are in the Video Intelligence Service's WebSocket protocol reference.
@@ -201,6 +202,7 @@ In `GET /vlm/models`, `active` means "in the active models" (for an adapter, its
 | A pinned stream's model is not active (resting asleep or parked) | `engine_asleep`: the stream degrades until that model is added to the active models. Nothing wakes a resting model but adding it |
 | An active engine crashed or no model is active | `engine_failed`: degraded until it is back |
 | `model_name` is not a model this deployment manages | Not degraded: the endpoint answers `404 model_not_found` with the models it does manage, and the stream reports an error, because a typo should be fixed rather than hidden |
+| A [remote endpoint](#remote-endpoints-a-named-endpoint-as-a-model) does not answer | Degraded as a bring-your-own endpoint is (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `UNAUTHENTICATED` for a refused key): nothing on this host can be asleep or switching behind it. The stream recovers when it answers again |
 
 A degraded window carries an empty `vlm_analysis` with `degraded: true`, the overlay shows the **AI offline** badge, and the stream keeps running. See [What you receive](#what-you-receive).
 
@@ -549,6 +551,40 @@ An adapter is never a member of the active models of its own: the active models 
 
 vLLM's adapter endpoints (`/v1/load_lora_adapter`, `/v1/unload_lora_adapter`) are mounted on a base with adapters. VIS's managed `/v1` never forwards them; on the engines themselves they sit on the internal network, behind `VLLM_API_KEY` when it is set.
 
+### Remote endpoints: a named endpoint as a model
+
+A **remote endpoint** is an OpenAI-compatible server that this deployment does not run -- a hosted provider, a vLLM on another machine, a model you already operate -- registered under a name so that it behaves like one more model of the catalog. Where a [bring-your-own endpoint](#appendix-bring-your-own-endpoint) is a URL, a model name and a key typed into each stream config, a remote endpoint is registered once in the VLM Config page and then **picked from the model dropdown** of any stream or VOD job, like a catalog model, and can be **marked as the Default** so that every stream that follows the Default is served by it.
+
+**Registering one.** In the VLM Config page, the **Remote endpoints** section has one row per endpoint and **+ Add endpoint**:
+
+- **Name.** Letters, digits, `.`, `_` and `-`; the endpoint's id is `remote/<name>` and that is what a stream config stores in `model_name`. The name cannot change once applied: register another and move the streams.
+- **Label**, shown in the dropdowns.
+- **Endpoint URL**, the `/v1` the provider serves (`https://api.openai.com/v1`, `http://my-vlm.internal:8000/v1`). It must not be this deployment's own managed endpoint.
+- **Model**, the exact id the provider expects in a request (`gpt-4o-mini`, `Qwen/Qwen3-VL-8B-Instruct`). One entry is one endpoint and one model; two models from the same provider are two entries.
+- **API key**, optional, sent as the Bearer on every request VIS makes to the endpoint. It is stored by VIS on its state volume, not in the overlay file and not in the Engine's configuration, and it is never shown again: the field shows `***` once a key is set, and typing a new value replaces it. Leave it empty for an endpoint that takes none.
+- **Timeout** and **concurrency**, the request timeout in seconds and how many requests VIS has in flight to the endpoint at once. They are the endpoint's: a stream's own `request_timeout_seconds` and `max_concurrent_requests` are ignored on a remote (an INFO line in the VIS log says so).
+- **Test** asks the endpoint for its models with the stored key and says whether it answered, whether the key was accepted and whether it lists the model you named. Nothing is stored by a test.
+
+Apply writes the entries to the overlay's `remotes` (the key goes to VIS separately, over the same API, with `PUT /vlm/remotes/<id>/api-key`) and they are usable at once: no engine is loaded, no GPU is touched. A hand-written overlay declares the same:
+
+```json
+"remotes": [
+  { "id": "remote/openai-mini", "label": "OpenAI mini",
+    "endpoint_url": "https://api.openai.com/v1", "model_name": "gpt-4o-mini",
+    "request_timeout_seconds": 30, "max_concurrent_requests": 4 }
+]
+```
+
+**Using one.** A remote endpoint appears in the model dropdown of a stream config and of a VOD analysis, by its label, and in the Default radio of the VLM Config page. A stream that picks it is served by that endpoint through VIS, which adds the stored key and the provider's model name; the stream's results name `remote/<name>`. Marking it as the Default moves every stream that follows the Default to it without touching their configs, and moving the Default back to a catalog model moves them back the same way. A remote endpoint is never one of the active models: it holds no GPU, so the active models keep serving the streams that name them while the Default is a remote.
+
+**Outages.** A remote endpoint that does not answer degrades its streams as a bring-your-own endpoint does (empty results, `degraded: true`, the **AI offline** badge) and they recover when it answers again. The per-request image limit is learned from the endpoint's own `400` answer, as on the bring-your-own path. The managed endpoint (`/v1` on VIS) relays a request naming a remote the same way, with the stored key in place of the caller's; a caller over HTTP gets `502 remote_unreachable` when the endpoint cannot be reached.
+
+**Removing one.** The endpoint that is the Default cannot be removed: move the Default first. Removing an endpoint that some configs still name is allowed; the page lists those configs, and their streams degrade with `NOT_FOUND` until they name something else. Removing an endpoint removes its stored key.
+
+**Exposure.** With a remote endpoint registered, VIS's `/v1` will relay requests to it, carrying the stored key, for anyone who can reach VIS's port. Set `VLLM_API_KEY` whenever VIS's port is published beyond the host; the same recommendation the managed endpoint already carries.
+
+Not on Windows, and not on a VIS without its state volume: the Remote endpoints section is shown as unavailable there, and those deployments use a bring-your-own endpoint per stream, as before.
+
 ### Per-model settings come from the overlay
 
 Per-model settings live only in the overlay entry of that model: `gpu_memory_utilization`, `max_model_len`, `max_num_seqs`, `max_num_batched_tokens`, `mm_processor_kwargs`, `image_cap`, and the `extra_args` of each entry in `tuning` (one list element per whitespace-separated token). `GET /vlm/overlay` shows each field's effective value and where it comes from. The single sidecar's `vlm-env/*.env` profiles, `VLM_CONF` and per-model knobs such as `VLM_MAX_MODEL_LEN` are not read by the managed engines.
@@ -761,7 +797,7 @@ Every shipped model is served with `--structured-outputs-config {"backend":"xgra
 
 ## Appendix: bring your own endpoint
 
-Everything above is the managed path. A VLM stream can instead use **any OpenAI-compatible endpoint that accepts images**: a hosted provider, your own vLLM, or another server on this or another machine. The framework does not manage it: you start it, size it, choose its model and keep it up. Use this when the model you need is not in the catalog and you do not want a [custom catalog entry](#adding-your-own-model-an-overlay-entry-and-a-slot), when the VLM must run on a different machine from VIS, or when you already operate one.
+Everything above is the managed path. A VLM stream can instead use **any OpenAI-compatible endpoint that accepts images**: a hosted provider, your own vLLM, or another server on this or another machine. The framework does not manage it: you start it, size it, choose its model and keep it up. Use this when the model you need is not in the catalog and you do not want a [custom catalog entry](#adding-your-own-model-an-overlay-entry-and-a-slot), when the VLM must run on a different machine from VIS, or when you already operate one. When several streams share such an endpoint, or it should be the Default, register it once as a [remote endpoint](#remote-endpoints-a-named-endpoint-as-a-model) instead of typing its URL and key into each config.
 
 **Point a stream at it** in the `vlm_analysis` block (or in the Manager: set **VLM Server** to **Your own endpoint (advanced)**):
 
