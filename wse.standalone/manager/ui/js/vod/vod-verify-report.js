@@ -617,7 +617,7 @@ VIF.vod = VIF.vod || {};
 			const windows = this.windows();
 			const durOf = (wanted) => windows.reduce((a, w) =>
 				a + (wanted.indexOf(w.outcome) >= 0 ? Math.max(0, w.toMs - w.fromMs) : 0), 0);
-			// The model's opinion never clears a flagged window (VI-961): time it
+			// The model's opinion never clears a flagged window: time it
 			// reviewed without confirming stays its own bucket, never counted real.
 			const synMs = durOf(['synthetic']);
 			const realMs = durOf(['real']);
@@ -659,7 +659,7 @@ VIF.vod = VIF.vod || {};
 				+ (typeof sum.svdMeanScore === 'number'
 					? '\n\nMean synthetic score across the scored windows: ' + Math.round(100 * sum.svdMeanScore) + '%.' : '');
 			cells.push(h('div', { class: 'rcell' },
-				// VI-942: a running job hedges its headline; only a finished one states it plain.
+				// A running job hedges its headline; only a finished one states it plain.
 				h('div', { class: 'rcl' }, running ? 'Evaluation so far' : 'Evaluation',
 					h('span', { class: 'vif-help-tip', title: evalTip }, '?')),
 				h('div', { class: 'rcv' }, headline,
@@ -1035,7 +1035,7 @@ VIF.vod = VIF.vod || {};
 						: h('p', { class: 'hint', style: 'margin:0 0 10px' }, 'The model returned no reasoning text.'),
 					// The model's own verdict and confidence stay out of the meta line:
 					// the review is reasoning, and printing a verdict here would read
-					// as an adjudication (VI-961). The outcome lives on the strip.
+					// as an adjudication. The outcome lives on the strip.
 					review.model ? h('div', { class: 'vmeta' },
 						h('span', null, 'Model ', h('b', { class: 'mono' }, review.model))) : null),
 				h('div', { class: 'vattrs' },

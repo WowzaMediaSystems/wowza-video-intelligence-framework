@@ -483,7 +483,7 @@ VIF.vod = VIF.vod || {};
 			const from = page && page.count ? page.offset + 1 : 0;
 			const to = page ? page.offset + (page.count || 0) : 0;
 
-			// The state filter rides the listing API (VI-806): the server filters
+			// The state filter rides the listing API: the server filters
 			// and totals, so paging and "Showing x–y of z" stay exact at any depth.
 			const STATE_FILTERS = [
 				['', 'All states'],

@@ -173,7 +173,7 @@ VIF.vod = VIF.vod || {};
 			if (to !== '' && s.job && s.job.sourceDurationMs && +to >= s.job.sourceDurationMs) to = '';
 			// The API's to bound is exclusive (windows STARTING in [from, to)). A
 			// typed end means "through this moment", so it goes out one ms later; a
-			// strip-set end is a shared cell edge and stays exact (VI-937 item 25).
+			// strip-set end is a shared cell edge and stays exact.
 			if (to !== '' && !b.toIsExclusive) to = +to + 1;
 			try {
 				const page = await api.results(s.id, { offset: b.offset, limit: b.limit, from_ms: from, to_ms: to });
@@ -780,8 +780,8 @@ VIF.vod = VIF.vod || {};
 			this.letPageShrink = false;
 			this.movePlayhead();
 			// The rebuild and its scroll restore reflow the list; for a beat, scroll
-			// events are layout settling, not the user scrolling away (VI-937 #28:
-			// opening the drawer used to disarm Follow).
+			// events are layout settling, not the user scrolling away (otherwise
+			// opening the drawer would disarm Follow).
 			this.quietScrollUntil = Date.now() + 300;
 		},
 
@@ -962,7 +962,7 @@ VIF.vod = VIF.vod || {};
 
 			// The ratio only informs while the job is going: completed means every
 			// needed request was answered, so a finished job says one number even
-			// when the up-front estimate overshot (VI-937 item 23). A job that has
+			// when the up-front estimate overshot. A job that has
 			// not sent anything yet says so instead of 0 / ?.
 			const settled = job.state === 'completed';
 			const unstarted = !job.requestsSent && !job.requestsTotal && !isTerminal(job);
