@@ -350,18 +350,6 @@
 			</TestPlayer>
 			<!-- Properties defined are used by the Manager -->
 			<Properties>
-
-            <Property>
-                <Name>webrtcKeyStorePath</Name>
-                <Value>${com.wowza.wms.context.VHostConfigHome}/conf/tls.jks</Value>
-                <Type>String</Type>
-            </Property>
-            <Property>
-                <Name>webrtcKeyStorePassword</Name>
-                <Value>SwX1cyk7ZuRO</Value>
-                <Type>String</Type>
-            </Property>
-
 			</Properties>
 		</Manager>
 
