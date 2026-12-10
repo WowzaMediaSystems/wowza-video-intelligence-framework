@@ -706,7 +706,7 @@
         var tabCount = document.getElementById('vif-tab-ondemand-count');
         function refreshOnDemand() {
             if (!window.VIF || !VIF.vod || !VIF.vod.api) return;
-            // The v2 listing reports the total for limit-1 (VI-875 style) —
+            // The v2 listing reports the total for limit-1 —
             // no need to fetch a page just to count it.
             VIF.vod.api.listJobs({ limit: 1 }).then(function (page) {
                 if (tabCount && page && typeof page.total === 'number') tabCount.textContent = String(page.total);

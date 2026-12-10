@@ -7519,11 +7519,7 @@
         window.applyNumericRuleToInput = applyNumericRuleToInput;
         window.getSelectedResource = getSelectedResource;
 
-        // Spec-facing API (plan P2-T3 sub-step 4): the qa_automation baseline
-        // specs and baselines.cjs prepare scripts call these four via
-        // VIF.streamConfig.* - their permanent home. (The temporary bare
-        // window.* aliases the Phase-1 specs used were removed here once the
-        // paired spec migration to the namespaced form landed.)
+        // The UI test specs call these four through VIF.streamConfig.*.
         VIF.streamConfig.toggleDetectorSection = toggleDetectorSection;
         VIF.streamConfig.buildConfigJson = buildConfigJson;
         VIF.streamConfig.collectValidationErrors = collectValidationErrors;

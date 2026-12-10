@@ -21,3 +21,6 @@ wse/
 # Local AI-assistant config (per-machine; never commit)
 .claude/settings.local.json
 CLAUDE.local.md
+
+# macOS folder metadata
+.DS_Store

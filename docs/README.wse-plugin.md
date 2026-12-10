@@ -206,7 +206,7 @@ The installer prepares the REST API for the Manager UI (CORS policy and IP white
 	```
 * If connecting to a remote instance (not localhost), in WSEM login with `Wowza Streaming Engine URL` = http://<ip_address>:8087
 * If Manager itself is served over HTTPS, the REST API must serve HTTPS too - see [Manager over HTTPS](#manager-over-https).
-* The VIF dashboard (`docker/manager/ui`, entry page `shm.html` per `config.json`) is reachable only through the WSE Manager — there is no standalone entry page; for standalone dev/preview use the `qa_automation` harness's static-server mode (VIS repo).
+* The VIF dashboard (entry page `shm.html`) is reachable only through the WSE Manager. There is no standalone entry page.
 
 ### Misc
 * Overlays will be added to the stream ending with `-vi`
