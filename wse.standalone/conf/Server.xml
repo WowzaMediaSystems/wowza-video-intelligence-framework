@@ -14,8 +14,8 @@
 			<DiagnosticURLEnable>true</DiagnosticURLEnable>
 			<SSLConfig>
 				<Enable>false</Enable>
-				<KeyStorePath>${com.wowza.wms.ConfigHome}/conf/tls.jks</KeyStorePath>
-				<KeyStorePassword>wowza123</KeyStorePassword>
+				<KeyStorePath></KeyStorePath>
+				<KeyStorePassword></KeyStorePassword>
 				<KeyStoreType>JKS</KeyStoreType>
 				<SSLProtocol>TLS</SSLProtocol>
 				<Algorithm>SunX509</Algorithm>
