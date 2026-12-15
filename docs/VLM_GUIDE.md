@@ -158,12 +158,13 @@ Multiple engines can share one VIS deployment — point each engine's `VIS_HOST`
 | Model | Notes | Needs a card of | Weights on disk |
 |---|---|---|---|
 | `Qwen/Qwen3.5-4B` | Default. Commercial-use friendly. Ships ready for LoRA | 16 GB | 9.3 GB |
+| `Qwen/Qwen3-VL-4B-Instruct-FP8` | The default of earlier releases. Ships ready for LoRA | 24 GB | 6.0 GB |
 | `nvidia/NVIDIA-Nemotron-Nano-12B-v2-VL-FP8` | NVIDIA reasoning VLM. Cannot sleep, so it always rests parked | 24 GB | 15.4 GB |
 | `google/gemma-3-4b-it` | Gated on HuggingFace: [accept the license and give the engines a token](#gated-models-and-the-huggingface-token) | 24 GB | 8.6 GB |
 | `nvidia/Cosmos3-Edge` | NVIDIA Cosmos reasoning VLM (3.86B); fp8-quantized at load. Uses the bundled patch mount, already wired in `docker-compose.yaml` | 12 GB | 7.7 GB |
 | `nvidia/Cosmos3-Nano` | Larger Cosmos reasoning VLM (15.75B) | 40 GB | 31.5 GB |
 
-"Needs a card of" is the catalog's `min_vram_gb`: [pre-flight](#sizing-and-pre-flight) refuses a model whose floor is above your card's memory. The weights of all five come to about 73 GB of disk under `./vis/vlm-models`. `GET /vlm/models` (below) lists the catalog as your deployment resolved it, including anything you added or disabled in the [overlay](#customizing-the-deployment-the-catalog-overlay).
+"Needs a card of" is the catalog's `min_vram_gb`: [pre-flight](#sizing-and-pre-flight) refuses a model whose floor is above your card's memory. The weights of all six come to about 79 GB of disk under `./vis/vlm-models`. `GET /vlm/models` (below) lists the catalog as your deployment resolved it, including anything you added or disabled in the [overlay](#customizing-the-deployment-the-catalog-overlay).
 
 Which of these models serve is a deployment decision, made once on the **VLM Config** page (see [the VLM Config page](#the-vlm-config-page)): the **active models**, one of them marked **Default**. A fresh deployment has one active model, Qwen3.5 4B.
 
@@ -225,6 +226,7 @@ Hot returns in seconds but costs host RAM; cold costs nothing while resting and 
 | Model | GPU memory while asleep | Host RAM while asleep |
 |---|---|---|
 | Qwen3.5 4B | 0.6 GiB | about 12 GiB |
+| Qwen3-VL 4B | 0.8 GiB | about 13 GiB |
 | Gemma 3 4B | 1.1 GiB | about 18 GiB |
 | Cosmos3 Edge | 2.0 GiB | about 8.5 GiB |
 | Cosmos3 Nano | 0.7 GiB | about 27 GiB |
@@ -248,7 +250,7 @@ Four layers, strongest first:
 3. **The catalog's tier.** Every shipped model says `cold`. A model you add with an overlay entry says `auto` unless its entry names a tier.
 4. **The RAM budget (`auto`).** For a model set to `auto`, VIS makes the cheapest sleepers hot until the host's RAM budget is spent; explicit `hot` models are counted first. The budget is the host's RAM minus a reserve kept for the serving engine, the page cache, VIS, the Engine and the OS: the larger of 40% of host RAM and 8 GiB, or `VLM_RAM_RESERVE_MIB` when you set it.
 
-For example, on a 64 GiB host the budget is 38.4 GiB: set to `auto`, Cosmos3 Edge (8.5 GiB) and Qwen3.5 4B (12.2 GiB) would be hot and Gemma and Cosmos3 Nano cold; a 144 GiB host holds all four sleepers. The Manager shows the result for each model; `GET /vlm/status` shows how the budget was spent (`tiers`).
+For example, on a 64 GiB host the budget is 38.4 GiB: set to `auto`, Cosmos3 Edge (8.5 GiB), Qwen3.5 4B (12.2 GiB) and Qwen3-VL 4B (13.1 GiB) would be hot and Gemma and Cosmos3 Nano cold; a 144 GiB host holds all five sleepers. The Manager shows the result for each model; `GET /vlm/status` shows how the budget was spent (`tiers`).
 
 If you rarely add a model you made hot to the active models, set it back to cold or **disable it** ([overlay](#customizing-the-deployment-the-catalog-overlay)) to give its RAM and boot time back.
 
@@ -381,7 +383,7 @@ Nothing is configured in `.env`. Both slot services run, parked, with the `vlm` 
 
 #### LoRA: enabling it and uploading adapters
 
-**Qwen3.5 4B ships with LoRA enabled**: up to 4 adapters at once, of rank up to 64, verified on the pinned vLLM. You can upload an adapter for it straight away. For the other models, under **All models**, each model that can take LoRA has an **Enable LoRA** toggle. Turning it on shows:
+**Qwen3.5 4B and Qwen3-VL 4B ship with LoRA enabled**: up to 4 adapters at once, of rank up to 64, verified on the pinned vLLM. You can upload an adapter for either straight away. For the other models, under **All models**, each model that can take LoRA has an **Enable LoRA** toggle. Turning it on shows:
 
 - the **module prefixes**, prefilled from the catalog's default for that base, so you do not need to know the module paths;
 - for FP8 bases, a **verified on FP8** checkbox with its warning: LoRA on an FP8 base has not been shown to change the pinned vLLM's output, so tick it only once you have seen your adapter do so.
@@ -517,7 +519,7 @@ A model you disable (`"disabled": true`) keeps its slot parked, like a shipped o
 A LoRA adapter you trained for one of the models is one more model in the dropdown: streams name it as their `model_name`, and it is served by its base model's engine, which routes each request to the adapter or the base by the name it carries. The Manager does all of this from [the VLM Config page](#lora-enabling-it-and-uploading-adapters): **Enable LoRA** on the base, then **Add adapter** with an upload. This section is the file view of the same steps, and covers adapters placed under the weights directory by hand.
 
 1. **Copy the adapter** (PEFT's `adapter_config.json` and `adapter_model.safetensors`) under `./vis/vlm-models/`, the weights directory every engine shares, e.g. `./vis/vlm-models/lora/acme-forklifts/`. VIS reads it there too, read-only.
-2. **Declare it in the overlay**, with the base's LoRA support in the same file (`enable_lora` and `lora_module_prefixes`, which the section's **Enable LoRA** toggle sets, with `lora_on_fp8_verified` for an FP8 base; Qwen3.5 4B ships with both, so its adapters need only their own entry):
+2. **Declare it in the overlay**, with the base's LoRA support in the same file (`enable_lora` and `lora_module_prefixes`, which the section's **Enable LoRA** toggle sets, with `lora_on_fp8_verified` for an FP8 base; Qwen3.5 4B and Qwen3-VL 4B ship with both, so its adapters need only their own entry):
 
    ```json
    {
@@ -540,7 +542,7 @@ A LoRA adapter you trained for one of the models is one more model in the dropdo
    }
    ```
 
-   `adapter_path` is relative to `./vis/vlm-models/`; `rank` is the `r` the adapter was trained with, at most the base's `max_lora_rank` (64 on Qwen3.5 4B, 16 on any other base unless its entry sets it; one of 1, 8, 16, 32, 64, 128, 256, 320, 512). `lora_module_prefixes` are the module paths, after PEFT's `base_model.model.`, that reach the base's language model: an adapter whose tensors fall outside them would load and change nothing, so VIS refuses it. The base can also be a model you added yourself. Bases that run FP8 weights (of the shipped ones, Nemotron and Cosmos3-Edge) also need `"lora_on_fp8_verified": true`: LoRA on FP8 weights has not been shown on them with the pinned vLLM, so set it only once you have seen your adapter change their output. Qwen3.5 4B runs bf16 weights and needs no such flag.
+   `adapter_path` is relative to `./vis/vlm-models/`; `rank` is the `r` the adapter was trained with, at most the base's `max_lora_rank` (64 on Qwen3.5 4B and Qwen3-VL 4B, 16 on any other base unless its entry sets it; one of 1, 8, 16, 32, 64, 128, 256, 320, 512). `lora_module_prefixes` are the module paths, after PEFT's `base_model.model.`, that reach the base's language model: an adapter whose tensors fall outside them would load and change nothing, so VIS refuses it. The base can also be a model you added yourself. Bases that run FP8 weights (of the shipped ones, Nemotron and Cosmos3-Edge) also need `"lora_on_fp8_verified": true`: LoRA on FP8 weights has not been shown on them with the pinned vLLM, so set it only once you have seen your adapter change their output. Qwen3.5 4B runs bf16 weights and needs no such flag.
 3. **Apply it** (the Manager's **Apply**, or the file with **Apply file edit** or `POST /vlm/overlay/reload`; no VIS restart), and reload the base if it is running and this is its first adapter: a base's engine starts with `--enable-lora` only once an adapter of it is declared, and reads it only when it starts, so the running base is *reload pending* until you reload it (**Reload now**, or `docker compose restart vif-model-<base>`). Enabling LoRA on a base without adapters, further adapters, and disabling or removing adapters apply at once. An adapter entry VIS cannot serve — a field that does not validate, a base that is not in the catalog or does not enable LoRA, a rank above the base's limit — is refused with `422` naming it when you apply it; in a file VIS reads at startup it is logged as an ERROR naming it and left out, and the rest of the file applies.
 
 **Uploading an adapter instead of copying it.** The section's **Add adapter → Upload files** calls `POST /vlm/adapters?id=<adapter id>&base=<base model id>`, which takes a zip or tar (also `.tar.gz`, `.tar.bz2`, `.tar.xz`) of the adapter as the raw request body, with the two files at its top level or in the one folder that holds them, and stores it under `./vis/vlm-adapters/<adapter id>/`. The base must already have LoRA enabled. Before anything is kept, VIS checks the archive's layout, that `adapter_config.json` parses, that its `r` is within the base's `max_lora_rank`, and that every tensor name falls under the base's `lora_module_prefixes`; a refusal (`422`) says which and nothing is stored. The answer carries the adapter's rank and the overlay entry (`kind: "lora"`, `adapter_path` relative to `./vis/vlm-adapters/`, `source: "upload"`) to declare it with. The size is capped by `VLM_ADAPTER_MAX_UPLOAD_MB` (default 1024; `413` over it). `DELETE /vlm/adapters/<adapter id>` removes the uploaded files, and only those; it is refused (`409`) while the overlay still declares the adapter, so remove the adapter from the overlay first (the section's **Delete the uploaded files too** does both in order). An adapter whose files you copied under `./vis/vlm-models/` is declared with `source: "weights"`, the default. Base-model weights are never uploaded this way: they come from the HuggingFace hub or a pre-seeded directory.
@@ -578,7 +580,7 @@ The refusal reaches the Manager as one line under the dropdown or beside the row
 
 **Concurrency.** At startup vLLM logs `Maximum concurrency for <N> tokens per request: <Y>x` — the engine's real ceiling on this GPU (`docker compose logs vif-model-<model>`, or the engine's log file under `./vis/vlm-state/logs/`). Use it to size `max_concurrent_requests` (see the [stream configuration](#stream-configuration-wseconfmodulesvif)).
 
-**Disk.** All five models come to about 70 GB under `./vis/vlm-models`; the compile cache under `./vis/vlm-cache` is small beside it.
+**Disk.** All six models come to about 79 GB under `./vis/vlm-models`; the compile cache under `./vis/vlm-cache` is small beside it.
 
 ---
 
@@ -624,7 +626,7 @@ An engine that is resting is **healthy** as far as Docker is concerned, so `dock
 
 Earlier releases ran one `vlm` container (hostname `vlm.docker`) configured by `vlm-env/*.env` files and `VLM_CONF`. The managed engines replace it in one step: `vlm-env/`, `VLM_CONF` and `docker-compose.vlm-multi.yaml` no longer exist, and nothing reads them.
 
-**The model you served does not carry over by itself.** The active models live in the overlay's `serving` member, and the old sidecar never wrote one, so on the first start VIS seeds a set of one: the first catalog model (Qwen3.5 4B), whatever `VLM_CONF` said. The sidecar's default model, Qwen3-VL 4B Instruct (FP8), is no longer in the catalog: a config that still names it on the managed endpoint (a chain stage, a verification, a Verify review) follows the Default model instead, and VIS logs a warning for it. To keep serving it, add it as a [custom model](#adding-your-own-model-an-overlay-entry-and-a-slot) and name it in the set; a config naming it is then pinned to it again. To come up serving the model the sidecar served instead, write the set into `./vis/models/vlm-catalog.local.json` before the first start (the file is created if it does not exist; `id` is the model's catalog id):
+**The model you served does not carry over by itself.** The active models live in the overlay's `serving` member, and the old sidecar never wrote one, so on the first start VIS seeds a set of one: the first catalog model (Qwen3.5 4B), whatever `VLM_CONF` said. The sidecar's default model, Qwen3-VL 4B Instruct (FP8), is still in the catalog but no longer the Default: a config that still names it on the managed endpoint (a chain stage, a verification, a Verify review) stays pinned to it, and reports degraded results until Qwen3-VL 4B is one of the active models. Add it to the active models to keep those configs on it, or change them to follow the Default. To come up serving the model the sidecar served instead, write the set into `./vis/models/vlm-catalog.local.json` before the first start (the file is created if it does not exist; `id` is the model's catalog id):
 
 ```json
 {
@@ -638,7 +640,7 @@ Or add the model on the **VLM Config** page after the first start, mark it Defau
 **Upgrading.**
 
 1. Stop the old stack with the old release's files: `docker compose --profile default --profile vlm down`. The old sidecar holds the GPU.
-2. To keep serving the sidecar's model instead of Qwen3.5 4B, write the `serving` member above into `./vis/models/vlm-catalog.local.json` (Qwen3-VL 4B, the sidecar's default, as a custom model).
+2. To keep serving the sidecar's model instead of Qwen3.5 4B, write the `serving` member above into `./vis/models/vlm-catalog.local.json` (the sidecar's default is `Qwen/Qwen3-VL-4B-Instruct-FP8`).
 3. Pull this release and start it: `docker compose --profile default --profile vlm up -d --remove-orphans`.
 4. Stream configs that point at `http://vlm.docker:8000/v1` keep working with no edit. The first time the Engine loads its configs after the upgrade it also moves every VLM block that names the old sidecar to the managed endpoint with an empty `model_name` (follows the Default model), keeping a `*.pre-follow-active` copy of each file it changed. The plugin reference describes that migration: [Upgrading to the managed VLM engines, and back](README.wse-plugin.md#upgrading-to-the-managed-vlm-engines-and-back).
 5. The first boot downloads and compiles every active or hot model you did not already have, so it takes long; your existing `./vis/vlm-models` and `./vis/vlm-cache` are reused as they are.
